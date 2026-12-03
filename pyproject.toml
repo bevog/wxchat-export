@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wxchat-export"
-version = "0.1.0"
-description = "macOS WeChat chat export CLI for local encrypted databases"
+version = "0.2.0"
+description = "Local CLI for exporting encrypted WeChat chat history to Markdown/JSONL on macOS and Linux"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.10"
 dependencies = []
 
 [project.scripts]

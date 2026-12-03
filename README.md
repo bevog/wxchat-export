@@ -20,8 +20,10 @@
 - 会话列表导出
 - 文本消息导出
 - 系统消息导出
-- 常见媒体/卡片消息占位文案
+- 常见媒体/卡片消息占位文案（链接/文件/引用等尽量带出标题）
 - `Markdown` / `JSONL` 双格式输出
+- 群聊文本自动去掉 `wxid:` 前缀
+- `--version` 与更完整的命令帮助
 
 ### 部分支持
 
@@ -152,6 +154,12 @@ wxchat-export doctor \
 
 ## 基本用法
 
+### 查看版本
+
+```bash
+wxchat-export --version
+```
+
 ### 列出账号
 
 ```bash
@@ -264,11 +272,18 @@ Markdown 中每条消息大致是：
 
 ```text
 [2026-04-17 12:34:56] 张三: 你好
+[2026-04-17 12:35:10] 李四:
+  多行消息第一行
+  多行消息第二行
+[2026-04-17 12:35:40] 张三: [链接卡片] 文章标题 — 摘要
 ```
+
+`manifest.json` 现在还会记录 `tool_version`、`export_format`、会话数和消息总数。
 
 ## 命令总览
 
 ```bash
+wxchat-export --version
 wxchat-export doctor
 wxchat-export accounts
 wxchat-export sessions --account <account_id> [--db-key <64位hex>]

@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import __version__
 from .discovery import (
     DEFAULT_WECHAT_BINARY,
     DEFAULT_XWECHAT_ROOT,
@@ -37,30 +38,65 @@ from .text_utils import format_timestamp
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="wxchat-export")
+    parser = argparse.ArgumentParser(
+        prog="wxchat-export",
+        description="Export local WeChat chat history to Markdown and JSONL.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"wxchat-export {__version__}",
+    )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    doctor_parser = subparsers.add_parser("doctor")
-    doctor_parser.add_argument("--root")
-    doctor_parser.add_argument("--wechat-binary")
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check platform prerequisites for discovery, key capture, and export",
+    )
+    doctor_parser.add_argument("--root", help="Override WeChat data root directory")
+    doctor_parser.add_argument("--wechat-binary", help="Override WeChat executable path")
 
-    accounts_parser = subparsers.add_parser("accounts")
-    accounts_parser.add_argument("--root")
+    accounts_parser = subparsers.add_parser(
+        "accounts",
+        help="List discovered WeChat accounts under the data root",
+    )
+    accounts_parser.add_argument("--root", help="Override WeChat data root directory")
 
-    sessions_parser = subparsers.add_parser("sessions")
-    sessions_parser.add_argument("--account", required=True)
-    sessions_parser.add_argument("--root")
-    sessions_parser.add_argument("--wechat-binary")
-    sessions_parser.add_argument("--db-key", help=argparse.SUPPRESS)
+    sessions_parser = subparsers.add_parser(
+        "sessions",
+        help="List chat sessions for an account",
+    )
+    sessions_parser.add_argument("--account", required=True, help="Account directory id")
+    sessions_parser.add_argument("--root", help="Override WeChat data root directory")
+    sessions_parser.add_argument("--wechat-binary", help="Override WeChat executable path")
+    sessions_parser.add_argument(
+        "--db-key",
+        help="64-character hex database key; skip automatic capture when provided",
+    )
 
-    export_parser = subparsers.add_parser("export")
-    export_parser.add_argument("--account", required=True)
-    export_parser.add_argument("--session", required=True)
-    export_parser.add_argument("--out", required=True)
-    export_parser.add_argument("--root")
-    export_parser.add_argument("--wechat-binary")
-    export_parser.add_argument("--format", choices=("md", "jsonl", "both"), default="both")
-    export_parser.add_argument("--db-key", help=argparse.SUPPRESS)
+    export_parser = subparsers.add_parser(
+        "export",
+        help="Export one session or all sessions to Markdown/JSONL",
+    )
+    export_parser.add_argument("--account", required=True, help="Account directory id")
+    export_parser.add_argument(
+        "--session",
+        required=True,
+        help='Session username, or "all" to export every session',
+    )
+    export_parser.add_argument("--out", required=True, help="Output directory")
+    export_parser.add_argument("--root", help="Override WeChat data root directory")
+    export_parser.add_argument("--wechat-binary", help="Override WeChat executable path")
+    export_parser.add_argument(
+        "--format",
+        choices=("md", "jsonl", "both"),
+        default="both",
+        help="Export format (default: both)",
+    )
+    export_parser.add_argument(
+        "--db-key",
+        help="64-character hex database key; skip automatic capture when provided",
+    )
 
     return parser
 
@@ -284,7 +320,11 @@ def run_sessions(account_id: str, db_key: str | None, root: str | None, wechat_b
     key_hex = _resolve_key(db_key, binary_path)
     repo = WeChatRepository(account, key_hex, _resolve_sqlcipher())
     repo.probe()
-    for session in repo.list_sessions():
+    sessions = repo.list_sessions()
+    if not sessions:
+        print("No sessions found.")
+        return 1
+    for session in sessions:
         print(
             "\t".join(
                 [
@@ -322,15 +362,19 @@ def run_export(
 
     out_path = Path(out_dir).expanduser().resolve()
     exported: list[tuple] = []
-    for session in sessions:
+    total = len(sessions)
+    for index, session in enumerate(sessions, start=1):
         messages = repo.load_messages(session)
         outputs = write_session_exports(out_path, account, session, messages, export_format)
         exported.append((session, len(messages), outputs))
         print(
-            f"Exported {session.display_name} ({session.username}) -> {len(messages)} messages"
+            f"[{index}/{total}] Exported {session.display_name} ({session.username}) "
+            f"-> {len(messages)} messages"
         )
 
-    manifest_path = write_manifest(out_path, account, exported)
+    manifest_path = write_manifest(out_path, account, exported, export_format=export_format)
+    total_messages = sum(count for _session, count, _outputs in exported)
+    print(f"Done: {len(exported)} sessions, {total_messages} messages")
     print(f"Manifest written to {manifest_path}")
     return 0
 
