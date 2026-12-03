@@ -2,15 +2,26 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
+from . import __version__
 from .models import AccountRef, ExportMessage, SessionRef
 from .text_utils import format_timestamp, sanitize_filename_component
 
 
 def _session_basename(session: SessionRef) -> str:
     return f"{sanitize_filename_component(session.display_name)}__{sanitize_filename_component(session.username)}"
+
+
+def _format_markdown_message(message: ExportMessage) -> str:
+    stamp = format_timestamp(message.create_time)
+    prefix = f"[{stamp}] {message.sender_display_name}"
+    text = message.text or ""
+    if "\n" not in text:
+        return f"{prefix}: {text}"
+    indented = "\n".join(f"  {line}" if line else "" for line in text.splitlines())
+    return f"{prefix}:\n{indented}"
 
 
 def write_session_exports(
@@ -44,22 +55,23 @@ def _write_markdown(
     session: SessionRef,
     messages: list[ExportMessage],
 ) -> None:
+    exported_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    session_kind = "chatroom" if session.is_chatroom else "direct"
     header = [
         f"# {session.display_name}",
         "",
         f"- Account: {account.account_id}",
         f"- Account WXID: {account.cleaned_wxid}",
         f"- Session Username: {session.username}",
-        f"- Exported At: {datetime.now().isoformat(timespec='seconds')}",
+        f"- Session Type: {session_kind}",
+        f"- Exported At: {exported_at}",
         f"- Total Messages: {len(messages)}",
+        f"- Tool: wxchat-export {__version__}",
         "",
         "---",
         "",
     ]
-    body = [
-        f"[{format_timestamp(message.create_time)}] {message.sender_display_name}: {message.text}"
-        for message in messages
-    ]
+    body = [_format_markdown_message(message) for message in messages]
     path.write_text("\n".join(header + body) + "\n", encoding="utf-8")
 
 
@@ -72,15 +84,22 @@ def write_manifest(
     out_dir: Path,
     account: AccountRef,
     exported_sessions: list[tuple[SessionRef, int, dict[str, str]]],
+    *,
+    export_format: str = "both",
 ) -> Path:
     manifest_path = out_dir / "manifest.json"
+    generated_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
     payload = {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": generated_at,
+        "tool_version": __version__,
+        "export_format": export_format,
         "account": {
             "account_id": account.account_id,
             "account_dir": str(account.account_dir),
             "cleaned_wxid": account.cleaned_wxid,
         },
+        "session_count": len(exported_sessions),
+        "message_count": sum(count for _session, count, _outputs in exported_sessions),
         "sessions": [
             {
                 "username": session.username,

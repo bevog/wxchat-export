@@ -26,8 +26,12 @@ class WeChatRepository:
 
     def probe(self) -> None:
         self.sqlcipher.probe(self.session_db, self.key_hex)
-        message_db = self.message_databases()[0]
-        self.sqlcipher.probe(message_db, self.key_hex)
+        message_dbs = self.message_databases()
+        if not message_dbs:
+            raise RuntimeError(
+                f"No message_*.db databases found under {self.message_dir}"
+            )
+        self.sqlcipher.probe(message_dbs[0], self.key_hex)
 
     def message_databases(self) -> list[Path]:
         results: list[Path] = []
@@ -211,12 +215,14 @@ class WeChatRepository:
         return session.username, session.display_name
 
     def _to_export_message(self, session: SessionRef, row: dict) -> ExportMessage:
+        sender_username, sender_display_name = self._sender_for_row(session, row)
         kind, text = classify_message(
             int(row.get("local_type") or 0),
             row.get("message_content") or "",
             row.get("compress_content") or "",
+            sender_username=sender_username,
+            is_chatroom=session.is_chatroom,
         )
-        sender_username, sender_display_name = self._sender_for_row(session, row)
         return ExportMessage(
             session_username=session.username,
             sort_seq=int(row.get("sort_seq") or 0),

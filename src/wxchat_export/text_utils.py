@@ -8,6 +8,14 @@ from datetime import datetime
 TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"[ \t]+")
 APPMSG_TYPE_RE = re.compile(r"<appmsg\b.*?<type>(\d+)</type>.*?</appmsg>", re.I | re.S)
+CHATROOM_SENDER_PREFIX_RE = re.compile(
+    r"^(?P<sender>[A-Za-z0-9_@.-]{2,64}):\s*(?:\n|$)",
+    re.M,
+)
+XML_TAG_VALUE_RE = re.compile(
+    r"<(?P<tag>title|des|url|displayname|content)>(?P<value>.*?)</(?P=tag)>",
+    re.I | re.S,
+)
 
 LOCAL_TYPE_PLACEHOLDERS = {
     3: ("image", "[图片]"),
@@ -56,6 +64,26 @@ def clean_text_message(value: str) -> str:
     return text.strip()
 
 
+def strip_chatroom_sender_prefix(value: str, expected_sender: str | None = None) -> str:
+    """Remove the leading `wxid:` prefix WeChat often stores on group message bodies."""
+    if not value:
+        return value
+    match = CHATROOM_SENDER_PREFIX_RE.match(value)
+    if not match:
+        return value
+    sender = match.group("sender")
+    if expected_sender and sender != expected_sender:
+        # Still strip when the first line looks like a WeChat id / @chatroom member token.
+        if not (
+            sender.startswith("wxid_")
+            or sender.endswith("@chatroom")
+            or sender.startswith("gh_")
+            or "@" in sender
+        ):
+            return value
+    return value[match.end() :].lstrip("\n")
+
+
 def clean_system_message(value: str) -> str:
     if not value:
         return "[系统消息]"
@@ -83,9 +111,68 @@ def extract_appmsg_type(message_content: str, compress_content: str = "") -> int
     return None
 
 
-def classify_message(local_type: int, message_content: str, compress_content: str = "") -> tuple[str, str]:
+def _extract_xml_fields(raw: str) -> dict[str, str]:
+    decoded = html.unescape(raw or "")
+    fields: dict[str, str] = {}
+    for match in XML_TAG_VALUE_RE.finditer(decoded):
+        tag = match.group("tag").lower()
+        value = TAG_RE.sub("", match.group("value"))
+        value = html.unescape(value).strip()
+        value = WHITESPACE_RE.sub(" ", value.replace("\r\n", "\n").replace("\r", "\n"))
+        if value and tag not in fields:
+            fields[tag] = value
+    return fields
+
+
+def summarize_appmsg(kind: str, fallback: str, message_content: str, compress_content: str = "") -> str:
+    fields: dict[str, str] = {}
+    for raw in (message_content, compress_content):
+        if not raw:
+            continue
+        extracted = _extract_xml_fields(raw)
+        for key, value in extracted.items():
+            fields.setdefault(key, value)
+
+    title = fields.get("title") or fields.get("content") or ""
+    description = fields.get("des") or ""
+    display_name = fields.get("displayname") or ""
+
+    if kind == "quote":
+        quoted = title or description
+        if quoted:
+            return f"[引用] {quoted}"
+        return fallback
+
+    if kind in {"link", "music", "mini_program", "file", "announcement"}:
+        label = fallback.strip("[]") or kind
+        parts = [part for part in (title, description, display_name) if part]
+        if parts:
+            # Prefer title; keep one short supporting snippet when useful.
+            primary = parts[0]
+            secondary = next((part for part in parts[1:] if part != primary), "")
+            if secondary and len(primary) < 80:
+                return f"[{label}] {primary} — {secondary}"
+            return f"[{label}] {primary}"
+        return fallback
+
+    if title:
+        return f"{fallback} {title}".strip()
+    return fallback
+
+
+def classify_message(
+    local_type: int,
+    message_content: str,
+    compress_content: str = "",
+    *,
+    sender_username: str | None = None,
+    is_chatroom: bool = False,
+) -> tuple[str, str]:
     if local_type == 1:
         text = clean_text_message(message_content)
+        if is_chatroom:
+            text = strip_chatroom_sender_prefix(text, sender_username)
+            text = text.strip()
         return "text", text or "[文本消息]"
     if local_type == 10000:
         return "system", clean_system_message(message_content)
@@ -94,11 +181,15 @@ def classify_message(local_type: int, message_content: str, compress_content: st
     if local_type == 49 or "<appmsg" in html.unescape(message_content or ""):
         appmsg_type = extract_appmsg_type(message_content, compress_content)
         if appmsg_type is not None and appmsg_type in APPMSG_TYPE_PLACEHOLDERS:
-            return APPMSG_TYPE_PLACEHOLDERS[appmsg_type]
-        return "appmsg", "[链接卡片]"
+            kind, fallback = APPMSG_TYPE_PLACEHOLDERS[appmsg_type]
+            return kind, summarize_appmsg(kind, fallback, message_content, compress_content)
+        return "appmsg", summarize_appmsg("link", "[链接卡片]", message_content, compress_content)
 
     if local_type in LOCAL_TYPE_PLACEHOLDERS:
-        return LOCAL_TYPE_PLACEHOLDERS[local_type]
+        kind, fallback = LOCAL_TYPE_PLACEHOLDERS[local_type]
+        if kind in {"quote", "file", "mini_program", "chat_history"}:
+            return kind, summarize_appmsg(kind, fallback, message_content, compress_content)
+        return kind, fallback
     return "unknown", "[未知消息]"
 
 

@@ -157,7 +157,7 @@ def resolve_account(account_id: str, root: Path = DEFAULT_XWECHAT_ROOT) -> Accou
     for account in discover_accounts(root):
         if account.account_id == account_id:
             return account
-    raise ValueError(f"Account not found: {account_id}")
+    raise RuntimeError(f"Account not found: {account_id}")
 
 
 def find_wechat_pid() -> int | None:
